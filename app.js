@@ -228,3 +228,44 @@ window.addEventListener("load", async () => {
     setStatus("Hata: stations.json yüklenemedi.");
   }
 });
+async function locateUser() {
+  setStatus("Konum isteniyor…");
+
+  // HTTPS kontrolü
+  const isLocalhost =
+    location.hostname === "localhost" ||
+    location.hostname === "127.0.0.1";
+
+  if (location.protocol !== "https:" && !isLocalhost) {
+    setStatus("Konum için HTTPS gerekli. (GitHub Pages/localhost kullan)");
+    alert("Konum için HTTPS gerekli. IP ile http üzerinde konum çalışmaz.");
+    return;
+  }
+
+  if (!navigator.geolocation) {
+    setStatus("Tarayıcı konum özelliğini desteklemiyor.");
+    alert("Tarayıcı konum desteklemiyor.");
+    return;
+  }
+
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const lat = pos.coords.latitude;
+      const lon = pos.coords.longitude;
+      setUserLocation(lat, lon);
+      setStatus(`Konum alındı: ${lat.toFixed(5)}, ${lon.toFixed(5)}`);
+    },
+    (err) => {
+      // Net hata mesajları
+      const msg =
+        err.code === 1 ? "İzin reddedildi (Allow yapmalısın)." :
+        err.code === 2 ? "Konum bulunamadı (GPS/Wi-Fi kapalı olabilir)." :
+        err.code === 3 ? "Konum zaman aşımı (tekrar dene)." :
+        "Bilinmeyen hata.";
+      console.error(err);
+      setStatus("Konum alınamadı: " + msg);
+      alert("Konum alınamadı: " + msg);
+    },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+  );
+}
