@@ -1,61 +1,75 @@
-
+// ✅ Veri kaynağı
+// GitHub Pages için: stations.json (aynı klasörde olmalı)
+// Local backend için: "http://localhost:3000/stations"
 const DATA_URL = "./stations.json";
 
-let map;
-let markersLayer;
+let map, markersLayer;
 let stations = [];
+let userMarker = null;
+let userLatLng = null;
+let selectedStation = null;
+let selectedMarker = null;
 
-const statusEl = document.getElementById("status");
-const listEl = document.getElementById("list");
-const nearestBtn = document.getElementById("nearestBtn");
-const fitTurkeyBtn = document.getElementById("fitTurkeyBtn");
-const reloadBtn = document.getElementById("reloadBtn");
-const latInput = document.getElementById("latInput");
-const lonInput = document.getElementById("lonInput");
+const $ = (id) => document.getElementById(id);
+const statusEl = $("status");
+const selectedEl = $("selected");
+const listEl = $("list");
+const btnLocate = $("btnLocate");
+const btnNearest = $("btnNearest");
+const btnRoute = $("btnRoute");
 
-function setStatus(msg) {
-  statusEl.textContent = msg;
-}
+function setStatus(msg){ statusEl.textContent = msg; }
 
-function getLatLon(st) {
-  // GeoJSON Feature formatı (geometry.coordinates: [lon, lat])
-  const coords = st?.geometry?.coordinates;
-  if (Array.isArray(coords) && coords.length >= 2) {
-    const lon = Number(coords[0]);
-    const lat = Number(coords[1]);
+function getLatLon(st){
+  // 1) GeoJSON Feature: geometry.coordinates = [lon, lat]
+  const c = st?.geometry?.coordinates;
+  if (Array.isArray(c) && c.length >= 2) {
+    const lon = Number(c[0]), lat = Number(c[1]);
     if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
   }
-
-  // düz alanlar
+  // 2) düz alanlar
   const lat = Number(st?.latitude);
   const lon = Number(st?.longitude);
   if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
-
   return null;
 }
 
-function getName(st) {
+function getName(st){
   return st?.Title || st?.title || st?.properties?.Title || st?.properties?.title || "İstasyon";
 }
-function getTown(st) {
+function getTown(st){
   return st?.Town || st?.city || st?.properties?.Town || st?.properties?.city || "";
 }
-function getAddress(st) {
+function getAddress(st){
   return st?.Address || st?.address || st?.properties?.Address || st?.properties?.address || "";
 }
 
-function gmapsDirectionsLink(fromLat, fromLon, toLat, toLon) {
-  // Origin + Destination ile directions
-  const o = `${fromLat},${fromLon}`;
-  const d = `${toLat},${toLon}`;
-  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(o)}&destination=${encodeURIComponent(d)}&travelmode=driving`;
+// Haversine (metre)
+function distanceMeters(aLat, aLon, bLat, bLon){
+  const R = 6371000;
+  const toRad = (x) => x * Math.PI / 180;
+  const dLat = toRad(bLat - aLat);
+  const dLon = toRad(bLon - aLon);
+  const lat1 = toRad(aLat);
+  const lat2 = toRad(bLat);
+
+  const s = Math.sin(dLat/2)**2 + Math.cos(lat1)*Math.cos(lat2)*Math.sin(dLon/2)**2;
+  return 2 * R * Math.asin(Math.sqrt(s));
 }
 
-function gmapsPlaceLink(lat, lon) {
-  return `https://www.google.com/maps?q=${lat},${lon}`;
+function googleDirectionsUrl(from, to){
+  const origin = `${from.lat},${from.lng}`;
+  const dest   = `${to.lat},${to.lng}`;
+  return `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(dest)}&travelmode=driving`;
 }
 
-function initMap() {
+function escapeHtml(str){
+  return String(str)
+    .replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;").replaceAll("'","&#039;");
+}
+
+function initMap(){
   map = L.map("map").setView([39.925, 32.866], 6);
 
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -65,148 +79,152 @@ function initMap() {
   markersLayer = L.layerGroup().addTo(map);
 }
 
-function renderList(items, from) {
+async function loadStations(){
+  setStatus("İstasyon verileri yükleniyor…");
+  const res = await fetch(DATA_URL, { cache: "no-store" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  let data = await res.json();
+
+  // GeoJSON FeatureCollection ise features al
+  if (data?.type === "FeatureCollection" && Array.isArray(data.features)) data = data.features;
+
+  stations = (Array.isArray(data) ? data : []).filter(s => !!getLatLon(s));
+  setStatus(`Yüklendi: ${stations.length} istasyon`);
+}
+
+function renderStations(){
+  markersLayer.clearLayers();
   listEl.innerHTML = "";
 
-  items.slice(0, 200).forEach((st) => {
+  // Markerlar
+  stations.forEach((st) => {
     const ll = getLatLon(st);
-    if (!ll) return;
-
     const name = getName(st);
     const town = getTown(st);
-    const addr = getAddress(st);
 
+    const m = L.marker([ll.lat, ll.lon]).addTo(markersLayer);
+    m.bindPopup(`<b>${escapeHtml(name)}</b><br>${escapeHtml(town)}`);
+
+    m.on("click", () => selectStation(st, ll, m));
+  });
+
+  // Liste (ilk 20)
+  stations.slice(0, 20).forEach((st) => {
+    const ll = getLatLon(st);
     const div = document.createElement("div");
     div.className = "item";
     div.innerHTML = `
-      <div class="name">${escapeHtml(name)}</div>
-      <div class="meta">${escapeHtml(town)} ${addr ? "• " + escapeHtml(addr) : ""}</div>
-      <div class="actions">
-        <a href="${gmapsPlaceLink(ll.lat, ll.lon)}" target="_blank" rel="noreferrer">Haritada Aç</a>
-        ${from ? `<a href="${gmapsDirectionsLink(from.lat, from.lon, ll.lat, ll.lon)}" target="_blank" rel="noreferrer">Yol Tarifi</a>` : ""}
-      </div>
+      <div class="name">${escapeHtml(getName(st))}</div>
+      <div class="meta">${escapeHtml(getTown(st))} • ${escapeHtml(getAddress(st))}</div>
     `;
-
     div.addEventListener("click", () => {
       map.setView([ll.lat, ll.lon], 14);
+      selectStation(st, ll, null);
     });
-
     listEl.appendChild(div);
   });
 }
 
-function renderMarkers(items) {
-  markersLayer.clearLayers();
+function selectStation(st, ll, markerOrNull){
+  selectedStation = { st, ll };
+  if (markerOrNull) selectedMarker = markerOrNull;
 
-  items.forEach((st) => {
+  const name = getName(st);
+  const town = getTown(st);
+  const addr = getAddress(st);
+
+  selectedEl.innerHTML = `
+    <div style="font-weight:900">${escapeHtml(name)}</div>
+    <div style="color:rgba(234,241,255,.7);font-size:12px;margin-top:4px;">
+      ${escapeHtml(town)} ${addr ? "• " + escapeHtml(addr) : ""}
+    </div>
+    <div style="color:rgba(234,241,255,.7);font-size:12px;margin-top:6px;">
+      Koordinat: ${ll.lat.toFixed(6)}, ${ll.lon.toFixed(6)}
+    </div>
+  `;
+
+  btnRoute.disabled = !(userLatLng && selectedStation);
+}
+
+function setUserLocation(lat, lon){
+  userLatLng = L.latLng(lat, lon);
+
+  if (userMarker) map.removeLayer(userMarker);
+  userMarker = L.marker([lat, lon]).addTo(map).bindPopup("Senin konumun").openPopup();
+
+  map.setView([lat, lon], 12);
+  setStatus("Konum alındı.");
+  btnRoute.disabled = !(userLatLng && selectedStation);
+}
+
+function findNearest(){
+  if (!userLatLng) {
+    alert("Önce Konumumu Bul'a basmalısın.");
+    return;
+  }
+
+  let best = null;
+  let bestD = Infinity;
+
+  for (const st of stations) {
     const ll = getLatLon(st);
-    if (!ll) return;
-
-    const name = getName(st);
-    const town = getTown(st);
-
-    const m = L.marker([ll.lat, ll.lon]);
-    m.bindPopup(`<b>${escapeHtml(name)}</b><br>${escapeHtml(town)}`);
-    m.addTo(markersLayer);
-  });
-}
-
-function escapeHtml(str) {
-  return String(str)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
-}
-
-async function loadData() {
-  try {
-    setStatus("Veri yükleniyor…");
-    const res = await fetch(DATA_URL, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    stations = await res.json();
-
-    // Eğer FeatureCollection geldiyse: features'ı al
-    if (stations?.type === "FeatureCollection" && Array.isArray(stations.features)) {
-      stations = stations.features;
-    }
-
-    const valid = stations.filter((s) => !!getLatLon(s));
-    setStatus(`Yüklendi: ${valid.length} istasyon`);
-    renderMarkers(valid);
-    renderList(valid, null);
-  } catch (e) {
-    console.error(e);
-    setStatus("Veri yüklenemedi. stations.json kontrol et.");
+    const d = distanceMeters(userLatLng.lat, userLatLng.lng, ll.lat, ll.lon);
+    if (d < bestD) { bestD = d; best = { st, ll, d }; }
   }
-}
 
-function distanceMeters(aLat, aLon, bLat, bLon) {
-  // Haversine
-  const R = 6371000;
-  const toRad = (x) => (x * Math.PI) / 180;
-  const dLat = toRad(bLat - aLat);
-  const dLon = toRad(bLon - aLon);
-  const lat1 = toRad(aLat);
-  const lat2 = toRad(bLat);
-  const s =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(s));
-}
-
-function findNearest(lat, lon, k = 10) {
-  const withDist = stations
-    .map((st) => {
-      const ll = getLatLon(st);
-      if (!ll) return null;
-      const d = distanceMeters(lat, lon, ll.lat, ll.lon);
-      return { st, ll, d };
-    })
-    .filter(Boolean)
-    .sort((a, b) => a.d - b.d)
-    .slice(0, k);
-
-  return withDist;
-}
-
-// Events
-nearestBtn.addEventListener("click", () => {
-  const lat = Number(latInput.value);
-  const lon = Number(lonInput.value);
-
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    alert("Lat ve Lon girmen lazım.");
+  if (!best) {
+    alert("İstasyon bulunamadı.");
     return;
   }
 
-  const nearest = findNearest(lat, lon, 10);
-  if (nearest.length === 0) {
-    alert("Yakın istasyon bulunamadı.");
+  selectStation(best.st, best.ll, null);
+  map.setView([best.ll.lat, best.ll.lon], 14);
+  setStatus(`En yakın istasyon bulundu: ${(best.d/1000).toFixed(2)} km`);
+}
+
+function openRoute(){
+  if (!userLatLng || !selectedStation) {
+    alert("Konum ve istasyon seçimi gerekli.");
+    return;
+  }
+  const url = googleDirectionsUrl(userLatLng, L.latLng(selectedStation.ll.lat, selectedStation.ll.lon));
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+async function locateUser(){
+  setStatus("Konum isteniyor…");
+  if (!navigator.geolocation) {
+    alert("Tarayıcı konum desteklemiyor.");
     return;
   }
 
-  // Markerları sadece nearest ile yeniden çiz
-  const onlyStations = nearest.map((x) => x.st);
-  renderMarkers(onlyStations);
-  renderList(onlyStations, { lat, lon });
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      setUserLocation(pos.coords.latitude, pos.coords.longitude);
+    },
+    (err) => {
+      console.error(err);
+      alert("Konum alınamadı. HTTPS gerekli olabilir veya izin verilmemiş olabilir.");
+      setStatus("Konum alınamadı.");
+    },
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+}
 
-  // haritayı ilk sonuca götür
-  map.setView([nearest[0].ll.lat, nearest[0].ll.lon], 12);
-  setStatus(`En yakın ${nearest.length} istasyon gösteriliyor.`);
-});
-
-fitTurkeyBtn.addEventListener("click", () => {
-  map.setView([39.0, 35.0], 6);
-});
-
-reloadBtn.addEventListener("click", async () => {
-  await loadData();
-});
+// UI events
+btnLocate.addEventListener("click", locateUser);
+btnNearest.addEventListener("click", findNearest);
+btnRoute.addEventListener("click", openRoute);
 
 // Init
 window.addEventListener("load", async () => {
-  initMap();
-  await loadData();
+  try {
+    initMap();
+    await loadStations();
+    renderStations();
+    setStatus("Hazır. Konumumu Bul’a basabilirsin.");
+  } catch (e) {
+    console.error(e);
+    setStatus("Hata: stations.json yüklenemedi.");
+  }
 });
